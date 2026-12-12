@@ -1,12 +1,15 @@
-# macOS files
+# macOS
 .DS_Store
 
-# Python cache files
+# Python
 __pycache__/
 *.py[cod]
 *.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
-# Jupyter Notebook checkpoints
+# Jupyter
 .ipynb_checkpoints/
 
 # Python environments
@@ -14,28 +17,32 @@ __pycache__/
 venv/
 env/
 
-# Environment variables and secrets
+# Secrets
 .env
 .env.*
 
-# Large model weights
+# Model weights and checkpoints
 *.safetensors
 *.pt
 *.pth
 *.bin
 *.gguf
 *.onnx
+checkpoints/
 
 # Downloaded datasets
 data/raw/
 data/processed/
 
-# Experiment tracking and caches
+# Generated predictions and outputs
+predictions/
+outputs/
+logs/
+*.log
+
+# Experiment tracking
 wandb/
 mlruns/
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
 
-# VS Code machine-specific settings
+# Editor settings
 .vscode/
