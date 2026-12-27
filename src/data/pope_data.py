@@ -139,4 +139,6 @@ class POPEDataset:
             "image": image,
             "image_path": str(image_path),
             "category": self.category,
+            "image_source": record.get("image_source"),
+            "question_id": record.get("question_id"),
         }

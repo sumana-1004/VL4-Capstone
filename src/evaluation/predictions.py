@@ -6,6 +6,7 @@ import os
 from math import isfinite
 from pathlib import Path
 from collections.abc import Iterable, Mapping
+from typing import Any
 
 
 REQUIRED_FIELDS = {
@@ -25,6 +26,52 @@ IDENTITY_FIELDS = (
     "category",
     "seed",
 )
+
+OPTIONAL_FLOAT_FIELDS = (
+    "yes_logit",
+    "no_logit",
+    "logit_margin",
+    "margin_max_diff",
+    "yes_no_mass",
+    "restricted_p_yes",
+    "restricted_entropy",
+    "scores_vs_logits_max_diff",
+    "crop_margin",
+    "combined_score",
+)
+
+OPTIONAL_UNIT_INTERVAL_FIELDS = (
+    "yes_no_mass",
+    "restricted_p_yes",
+    "restricted_entropy",
+)
+
+OPTIONAL_BOOL_FIELDS = (
+    "used_raw_logits",
+    "crop_triggered",
+    "crop_out_of_visible_square",
+    "object_span_found",
+)
+
+
+def validate_optional_telemetry(record: Mapping) -> None:
+    """Validate optional A1/A5/A6 telemetry fields if present and not None."""
+    for field in OPTIONAL_FLOAT_FIELDS:
+        if field not in record or record[field] is None:
+            continue
+        val = record[field]
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            raise ValueError(f"{field} must be a finite number or None")
+        if not isfinite(val):
+            raise ValueError(f"{field} must be finite")
+        if field in OPTIONAL_UNIT_INTERVAL_FIELDS and not 0.0 <= float(val) <= 1.0:
+            raise ValueError(f"{field} must be in [0, 1]")
+
+    for field in OPTIONAL_BOOL_FIELDS:
+        if field not in record or record[field] is None:
+            continue
+        if not isinstance(record[field], bool):
+            raise ValueError(f"{field} must be a bool or None")
 
 
 def validate_prediction(record: Mapping) -> None:
@@ -61,6 +108,8 @@ def validate_prediction(record: Mapping) -> None:
 
     if not isfinite(latency) or latency < 0:
         raise ValueError("latency_s must be finite and non-negative")
+
+    validate_optional_telemetry(record)
 
 
 def load_prediction_records(path: str | Path) -> list[dict]:
@@ -110,8 +159,12 @@ class PredictionStore:
     Use one writer per prediction file.
     """
 
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, fsync_every: int = 1):
+        if isinstance(fsync_every, bool) or not isinstance(fsync_every, int) or fsync_every < 1:
+            raise ValueError("fsync_every must be a positive integer")
         self.path = Path(path)
+        self.fsync_every = fsync_every
+        self._writes_since_fsync = 0
         self.records = load_prediction_records(self.path)
         self.seen_ids = {record["item_id"] for record in self.records}
 
@@ -177,10 +230,74 @@ class PredictionStore:
         with self.path.open("a", encoding="utf-8") as file:
             file.write(serialized + "\n")
             file.flush()
-            os.fsync(file.fileno())
+            self._writes_since_fsync += 1
+            if self._writes_since_fsync >= self.fsync_every:
+                os.fsync(file.fileno())
+                self._writes_since_fsync = 0
 
         self.seen_ids.add(item_id)
         self.records.append(dict(record))
 
         if self.identity is None:
             self.identity = new_identity
+
+
+def read_legacy_predictions(path: str | Path) -> dict[str, Any]:
+    """Read-only audit loader for legacy baseline JSONLs without modifying them.
+
+    Unlike ``PredictionStore``, this never appends or rewrites files, and
+    reports missing provenance fields and duplicate/invalid lines cleanly.
+    """
+    target = Path(path)
+    if not target.is_file():
+        raise FileNotFoundError(f"Legacy prediction file not found: {target}")
+
+    records: list[dict] = []
+    invalid_lines: list[dict] = []
+    duplicate_ids: list[str] = []
+    seen_ids: set[str] = set()
+    missing_provenance: dict[str, int] = {
+        field: 0 for field in ("dataset", "category", "seed", "image_source", "model_revision")
+    }
+    models: set[str] = set()
+    methods: set[str] = set()
+
+    with target.open("r", encoding="utf-8") as handle:
+        for line_number, line in enumerate(handle, start=1):
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError as exc:
+                invalid_lines.append({"line": line_number, "error": str(exc)})
+                continue
+            try:
+                validate_prediction(rec)
+            except (TypeError, ValueError) as exc:
+                invalid_lines.append({"line": line_number, "error": str(exc)})
+                continue
+
+            item_id = rec["item_id"]
+            if item_id in seen_ids:
+                duplicate_ids.append(item_id)
+            else:
+                seen_ids.add(item_id)
+                records.append(rec)
+
+            models.add(rec["model"])
+            methods.add(rec["method"])
+            for field in missing_provenance:
+                if field not in rec or rec[field] is None:
+                    missing_provenance[field] += 1
+
+    return {
+        "path": str(target),
+        "valid_records": len(records),
+        "unique_item_ids": len(seen_ids),
+        "invalid_lines": invalid_lines,
+        "duplicate_ids": duplicate_ids,
+        "models": sorted(models),
+        "methods": sorted(methods),
+        "missing_provenance_counts": missing_provenance,
+        "records": records,
+    }
