@@ -1,0 +1,19 @@
+{
+  "arm": "A5_A6",
+  "method": "a5_local_crop",
+  "control_method": "a6_random_crop",
+  "model_id": "llava-hf/llava-1.5-7b-hf",
+  "model_revision": null,
+  "load_in_4bit": true,
+  "attn_implementation": "eager",
+  "attention_layer": 20,
+  "grid_size": 24,
+  "window_fraction": 0.5,
+  "use_generic_prompt_normalization": true,
+  "lambdas": [0.25, 0.5, 0.75, 1.0],
+  "target_gate_rates": [0.05, 0.10, 0.20, 0.30],
+  "max_fpr_increase": 0.03,
+  "random_crop_seeds": [42, 43, 44],
+  "status": "IMPLEMENTED_NOT_EXPERIMENTALLY_VERIFIED",
+  "notes": "Conditional on GPU availability, dev error concentration check (AUROC of -|m-t*|), and visual inspection of >=10 dev crops."
+}

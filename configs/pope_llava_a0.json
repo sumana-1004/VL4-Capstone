@@ -1,0 +1,12 @@
+{
+  "arm": "A0",
+  "method": "baseline",
+  "model_id": "llava-hf/llava-1.5-7b-hf",
+  "model_revision": null,
+  "load_in_4bit": true,
+  "max_new_tokens": 32,
+  "seed": 42,
+  "extract_margin": false,
+  "unique_pairs": true,
+  "notes": "Pin exact Hugging Face model_revision before running on GPU."
+}
