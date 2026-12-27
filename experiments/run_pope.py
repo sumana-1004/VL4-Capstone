@@ -322,6 +322,7 @@ def main(argv: list[str] | None = None) -> int:
             "config": cfg,
             "model_id": model_id,
             "model_revision": model_revision,
+            "processor_revision": model_revision,
             "load_in_4bit": load_in_4bit,
             "prompt_template": Llava15.build_prompt("{question}"),
             "max_new_tokens": max_new_tokens,

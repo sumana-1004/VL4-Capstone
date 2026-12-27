@@ -1,0 +1,20 @@
+{
+  "arm": "DET_GATED",
+  "method": "detector_gated",
+  "model_id": "llava-hf/llava-1.5-7b-hf",
+  "model_revision": "b234b804b114d9e37bb655e11cbbb5f5e971b7a9",
+  "load_in_4bit": true,
+  "max_new_tokens": 32,
+  "detector_model": "fasterrcnn_mobilenet_v3_large_fpn",
+  "detector_min_score": 0.05,
+  "detector_licence": "BSD-3-Clause (torchvision)",
+  "seed": 42,
+  "seeds": [42, 43, 44],
+  "split_seed_prefix": "vl4-42:",
+  "dev_images": 100,
+  "max_fpr_increase": 0.03,
+  "lambda_grid": [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0],
+  "c_det_grid": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
+  "target_gate_rates": [0.05, 0.10, 0.20, 0.30, 0.50, 1.0],
+  "notes": "Calibrate (lambda_det, c_det, tau) strictly on 100 dev images with frozen t*. Non-detection does NOT prove object absence."
+}
