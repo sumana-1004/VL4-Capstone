@@ -2,7 +2,7 @@
 
 Usage examples:
     # Dry-run check on CPU (validates config, dataset, and split mapping):
-    python experiments/run_pope.py --config configs/pope_llava_a1.json --dry-run
+    python experiments/run_pope.py --config configs/pope_llava_a1.json --unique-pairs --dry-run
 
     # Run all 5,127 unique POPE pairs once on a CUDA GPU and save manifest:
     python experiments/run_pope.py --config configs/pope_llava_a1.json --unique-pairs --resume
@@ -11,6 +11,7 @@ Usage examples:
     python experiments/run_pope.py --config configs/pope_llava_a0.json --split random --resume
 
 Never writes into legacy baseline JSONLs. Output paths are explicitly configured.
+Only methods in ``SUPPORTED_METHODS`` (``baseline``, ``a1_margin``) are accepted.
 """
 
 from __future__ import annotations
@@ -34,16 +35,82 @@ from src.models.llava import Llava15
 from src.utils.repro import (
     collect_environment_info,
     get_git_commit,
+    load_manifest,
     set_seed,
     sha256_file,
     write_manifest,
 )
 
 
+SUPPORTED_METHODS = ("baseline", "a1_margin")
+
+
 def _load_config(path: Path) -> dict[str, Any]:
     with path.open("r", encoding="utf-8") as handle:
         cfg = json.load(handle)
     return cfg
+
+
+def _validate_resume_provenance(
+    existing_manifest: dict[str, Any],
+    *,
+    method: str,
+    model_id: str,
+    model_revision: str | None,
+    load_in_4bit: bool,
+    max_new_tokens: int,
+    seed: int,
+    extract_margin: bool,
+    use_generate: bool,
+    attn_implementation: str | None,
+    data_meta: dict[str, Any],
+    current_env: dict[str, Any],
+) -> None:
+    """Refuse to resume if experiment provenance or critical env differs."""
+    checks = [
+        ("method", existing_manifest.get("method"), method),
+        ("model_id", existing_manifest.get("model_id"), model_id),
+        ("model_revision", existing_manifest.get("model_revision"), model_revision),
+        ("load_in_4bit", existing_manifest.get("load_in_4bit"), load_in_4bit),
+        ("max_new_tokens", existing_manifest.get("max_new_tokens"), max_new_tokens),
+        ("seed", existing_manifest.get("seed"), seed),
+        ("extract_margin", existing_manifest.get("extract_margin"), extract_margin),
+        ("use_generate", existing_manifest.get("use_generate"), use_generate),
+        (
+            "attn_implementation",
+            (existing_manifest.get("config") or {}).get("attn_implementation"),
+            attn_implementation,
+        ),
+        (
+            "data.mode",
+            (existing_manifest.get("data") or {}).get("mode"),
+            data_meta.get("mode"),
+        ),
+        (
+            "data.dataset_sha256",
+            (existing_manifest.get("data") or {}).get("dataset_sha256"),
+            data_meta.get("dataset_sha256"),
+        ),
+    ]
+    mismatches = [
+        f"{name}: existing={old!r} != current={new!r}"
+        for name, old, new in checks
+        if old != new
+    ]
+
+    old_pkgs = (existing_manifest.get("environment") or {}).get("packages") or {}
+    new_pkgs = current_env.get("packages") or {}
+    for pkg in ("torch", "transformers", "bitsandbytes"):
+        if pkg in old_pkgs and pkg in new_pkgs and old_pkgs[pkg] != new_pkgs[pkg]:
+            mismatches.append(
+                f"environment.packages.{pkg}: existing={old_pkgs[pkg]!r} != current={new_pkgs[pkg]!r}"
+            )
+
+    if mismatches:
+        raise ValueError(
+            "Refusing to resume: provenance mismatch detected:\n  - "
+            + "\n  - ".join(mismatches)
+        )
 
 
 def _load_items(
@@ -116,7 +183,7 @@ def _load_items(
     return items, meta
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Resumable POPE runner (A0 / A1).")
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--project-dir", type=Path, default=PROJECT_ROOT)
@@ -127,10 +194,17 @@ def main() -> int:
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--fsync-every", type=int, default=10)
     parser.add_argument("--dry-run", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     cfg = _load_config(args.config)
-    method = cfg["method"]
+    method = cfg.get("method")
+    if method not in SUPPORTED_METHODS:
+        raise ValueError(
+            f"Unsupported method {method!r} in {args.config}. "
+            f"run_pope.py supports only {SUPPORTED_METHODS}. "
+            "A5/A6, VCD, and OPERA inference pipelines are not implemented."
+        )
+
     extract_margin = bool(cfg.get("extract_margin", method != "baseline"))
     use_generate = bool(cfg.get("use_generate", True))
     model_id = cfg.get("model_id", Llava15.MODEL_ID)
@@ -138,6 +212,7 @@ def main() -> int:
     load_in_4bit = bool(cfg.get("load_in_4bit", True))
     max_new_tokens = int(cfg.get("max_new_tokens", 32))
     seed = int(cfg.get("seed", 42))
+    attn_implementation = cfg.get("attn_implementation")
     split = args.split or cfg.get("split", "random")
     unique_pairs = args.unique_pairs or bool(cfg.get("unique_pairs", False))
 
@@ -167,6 +242,29 @@ def main() -> int:
             "Pass --resume to continue or choose a new --output path."
         )
 
+    current_env = collect_environment_info()
+    existing_manifest: dict[str, Any] | None = None
+    if store.completed_count > 0 and args.resume:
+        if not manifest_path.is_file():
+            raise RuntimeError(
+                f"Cannot safely resume {output_path}: missing manifest {manifest_path}."
+            )
+        existing_manifest = load_manifest(manifest_path)
+        _validate_resume_provenance(
+            existing_manifest,
+            method=method,
+            model_id=model_id,
+            model_revision=model_revision,
+            load_in_4bit=load_in_4bit,
+            max_new_tokens=max_new_tokens,
+            seed=seed,
+            extract_margin=extract_margin,
+            use_generate=use_generate,
+            attn_implementation=attn_implementation,
+            data_meta=data_meta,
+            current_env=current_env,
+        )
+
     pending = [item for item in items if not store.contains(item["item_id"])]
     print(
         f"Config: {args.config} | Method: {method} | Items: {len(items)} | "
@@ -176,7 +274,7 @@ def main() -> int:
     if args.dry_run:
         dry_manifest = {
             "status": "dry_run",
-            "command": " ".join(sys.argv),
+            "command": " ".join(sys.argv if argv is None else ["run_pope.py", *argv]),
             "config": cfg,
             "git": get_git_commit(args.project_dir),
             "data": data_meta,
@@ -198,31 +296,45 @@ def main() -> int:
         load_in_4bit=load_in_4bit,
         max_new_tokens=max_new_tokens,
         revision=model_revision,
-        attn_implementation=cfg.get("attn_implementation"),
+        attn_implementation=attn_implementation,
     )
 
     token_info = model.resolve_yes_no_tokens(run_vocab_audit=True) if extract_margin else None
     img_proc_info = model.get_image_processor_info()
 
-    manifest: dict[str, Any] = {
-        "status": "running",
-        "command": " ".join(sys.argv),
-        "config": cfg,
-        "model_id": model_id,
-        "model_revision": model_revision,
-        "load_in_4bit": load_in_4bit,
-        "prompt_template": Llava15.build_prompt("{question}"),
-        "max_new_tokens": max_new_tokens,
-        "seed": seed,
-        "extract_margin": extract_margin,
-        "use_generate": use_generate,
-        "git": get_git_commit(args.project_dir),
-        "environment": collect_environment_info(),
-        "data": data_meta,
-        "image_processor": img_proc_info,
-        "resolved_yes_no_tokens": token_info,
-        "output_path": str(output_path),
-    }
+    if existing_manifest is not None:
+        manifest = dict(existing_manifest)
+        manifest["status"] = "running"
+        resume_events = list(manifest.get("resume_events", []))
+        resume_events.append(
+            {
+                "timestamp_utc": current_env["timestamp_utc"],
+                "completed_before_resume": store.completed_count,
+                "pending_on_resume": len(pending),
+                "git": get_git_commit(args.project_dir),
+            }
+        )
+        manifest["resume_events"] = resume_events
+    else:
+        manifest = {
+            "status": "running",
+            "command": " ".join(sys.argv if argv is None else ["run_pope.py", *argv]),
+            "config": cfg,
+            "model_id": model_id,
+            "model_revision": model_revision,
+            "load_in_4bit": load_in_4bit,
+            "prompt_template": Llava15.build_prompt("{question}"),
+            "max_new_tokens": max_new_tokens,
+            "seed": seed,
+            "extract_margin": extract_margin,
+            "use_generate": use_generate,
+            "git": get_git_commit(args.project_dir),
+            "environment": current_env,
+            "data": data_meta,
+            "image_processor": img_proc_info,
+            "resolved_yes_no_tokens": token_info,
+            "output_path": str(output_path),
+        }
     write_manifest(manifest_path, manifest)
 
     start_wall = time.perf_counter()

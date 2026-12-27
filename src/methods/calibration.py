@@ -257,7 +257,12 @@ def apply_frozen_threshold(
     threshold: float,
     method_name: str = "a1_margin",
 ) -> list[dict[str, Any]]:
-    """Apply a frozen threshold ``t*`` to produce A1 prediction records."""
+    """Apply a frozen threshold ``t*`` to produce A1 prediction records.
+
+    Sets ``answer`` to ``"Yes"`` or ``"No"`` to match the thresholded
+    ``predicted_label``, while preserving the original A0 greedy text and
+    parsed label in ``greedy_answer`` and ``greedy_predicted_label``.
+    """
     out: list[dict[str, Any]] = []
     for rec in records:
         margin = rec.get("logit_margin")
@@ -267,8 +272,14 @@ def apply_frozen_threshold(
             )
         pred = "yes" if float(margin) > threshold else "no"
         new_rec = dict(rec)
+        # Preserve original A0 greedy prediction separately before updating.
+        if "greedy_answer" not in new_rec:
+            new_rec["greedy_answer"] = rec.get("answer")
+        if "greedy_predicted_label" not in new_rec:
+            new_rec["greedy_predicted_label"] = rec.get("predicted_label")
         new_rec["method"] = method_name
         new_rec["predicted_label"] = pred
+        new_rec["answer"] = "Yes" if pred == "yes" else "No"
         new_rec["threshold_t_star"] = float(threshold)
         out.append(new_rec)
     return out

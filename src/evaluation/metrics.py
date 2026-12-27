@@ -39,9 +39,19 @@ def parse_binary_answer(raw_answer: str) -> str:
         return "unparsed"
 
     # Remove common leading formatting and punctuation.
-    text = text.lstrip(" \t\r\n:;,-*")
+    text = text.lstrip(" \t\r\n:;,-*\"'`()[]{}")
 
-    first_word = text.split(maxsplit=1)[0].strip(".,!?;:\"'`()[]{*}")
+    if not text:
+        return "unparsed"
+
+    parts = text.split(maxsplit=1)
+    if not parts:
+        return "unparsed"
+
+    first_word = parts[0].strip(".,!?;:\"'`()[]{*}")
+
+    if not first_word:
+        return "unparsed"
 
     if first_word == "yes":
         return "yes"

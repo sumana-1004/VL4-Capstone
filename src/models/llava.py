@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import time
+from enum import Enum
 from typing import Any
 
 import torch
@@ -27,6 +28,20 @@ def _get_input_device(model: Any) -> torch.device:
             if param.device.type != "meta":
                 return param.device
     return torch.device("cpu")
+
+
+def _jsonable(value: Any) -> Any:
+    """Convert processor settings (SizeDict, enums, tuples) to JSON-safe types."""
+    if isinstance(value, Enum):
+        return _jsonable(value.value)
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    try:
+        return {str(k): _jsonable(v) for k, v in dict(value).items() if v is not None}
+    except (TypeError, ValueError):
+        return str(value)
 
 
 class Llava15(BaseVLM):
@@ -180,7 +195,7 @@ class Llava15(BaseVLM):
         info = {"available": True, "class": type(img_proc).__name__}
         for key in fields:
             if hasattr(img_proc, key):
-                info[key] = getattr(img_proc, key)
+                info[key] = _jsonable(getattr(img_proc, key))
         return info
 
     def generate(

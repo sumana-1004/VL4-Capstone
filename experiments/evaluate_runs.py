@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
 import sys
 
@@ -11,6 +10,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from src.data.splits import assign_split, load_split_manifest
 from src.evaluation.metrics import (
     calculate_pope_metrics,
     compute_flip_summary,
@@ -30,19 +30,52 @@ def _fmt_s(val: float | None) -> str:
     return "N/A" if val is None else f"{val:.4f}s"
 
 
-def main() -> int:
+def _filter_by_partition(
+    records: list[dict],
+    split_manifest: dict | None,
+    partition: str,
+) -> list[dict]:
+    if split_manifest is None or partition == "all":
+        return records
+    dev_recs, test_recs = assign_split(records, split_manifest)
+    return test_recs if partition == "test" else dev_recs
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Evaluate saved JSONL prediction files.")
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--candidate", type=Path, action="append", default=[])
+    parser.add_argument("--split-manifest", type=Path, default=None)
+    parser.add_argument("--partition", choices=("test", "dev", "all"), default="test")
     parser.add_argument("--bootstrap-resamples", type=int, default=10000)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    base_records = load_prediction_records(args.baseline)
+    split_manifest = None
+    split_manifest_sha256 = None
+    if args.split_manifest is not None:
+        split_manifest = load_split_manifest(args.split_manifest)
+        split_manifest_sha256 = sha256_file(args.split_manifest)
+    else:
+        print(
+            "WARNING: --split-manifest not provided; records are NOT filtered by "
+            "dev/test partition and may mix development and test images.",
+            file=sys.stderr,
+        )
+
+    base_records = _filter_by_partition(
+        load_prediction_records(args.baseline),
+        split_manifest,
+        args.partition,
+    )
     base_metrics = calculate_pope_metrics(base_records)
 
     report = {
+        "split_filtered": split_manifest is not None and args.partition != "all",
+        "partition": args.partition if split_manifest is not None else "unfiltered",
+        "split_manifest": str(args.split_manifest) if args.split_manifest else None,
+        "split_manifest_sha256": split_manifest_sha256,
         "baseline": {
             "path": str(args.baseline),
             "sha256": sha256_file(args.baseline),
@@ -53,6 +86,8 @@ def main() -> int:
 
     md_lines = [
         "# VL4 Evaluation Summary",
+        "",
+        f"**Partition:** `{report['partition']}` | **Split filtered:** `{report['split_filtered']}`",
         "",
         "| Run | N | Parse | Acc (strict) | Bal Acc | Prec | Recall | F1 | FPR | FNR | Yes-Ratio | Mean Lat | p95 Lat |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
@@ -65,7 +100,11 @@ def main() -> int:
     ]
 
     for cand_path in args.candidate:
-        cand_records = load_prediction_records(cand_path)
+        cand_records = _filter_by_partition(
+            load_prediction_records(cand_path),
+            split_manifest,
+            args.partition,
+        )
         cand_metrics = calculate_pope_metrics(cand_records)
         flips = compute_flip_summary(base_records, cand_records)
         mcnemar = exact_mcnemar_test(base_records, cand_records)

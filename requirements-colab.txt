@@ -1,0 +1,11 @@
+# Google Colab / CUDA GPU dependencies for VL4-Capstone.
+# Do NOT install requirements.txt on Colab (it pins macOS torch/numpy/pandas).
+# Install on top of Colab's preinstalled torch/CUDA stack:
+#   pip install -r requirements-colab.txt
+transformers==5.24.1
+accelerate>=1.0.0
+bitsandbytes>=0.46.1
+datasets>=2.20.0
+huggingface_hub>=0.24.0
+tqdm>=4.66.0
+pytest>=8.0.0

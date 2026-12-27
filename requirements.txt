@@ -1,3 +1,6 @@
+# Local CPU development & test environment (macOS / Linux without CUDA).
+# For Google Colab / CUDA GPU runs, use requirements-colab.txt instead so
+# Colab's preinstalled torch/numpy/CUDA packages are not overwritten.
 numpy==2.4.6
 pandas==3.1.1
 Pillow==13.0.0
